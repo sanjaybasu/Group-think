@@ -42,32 +42,38 @@ Calibrated, Abstention-Aware Multimorbidity Risk Prediction}}
 \maketitle
 
 \begin{abstract}
-Clinical risk models fail in the same three ways: silently on cohorts that
-have drifted from training, opaquely on patients with extensive missing
-data, and overconfidently on borderline cases. We propose \moeebm{}, a
-\emph{mixture of energy-based experts} for tabular clinical prediction in
-which (i) each expert is a small discriminative network whose
-negative-log-sum-exp of class logits defines an energy function
-\citep{liu2020energy}; (ii) a learned gate conditioned on the
-\emph{observed-feature mask} routes each patient to a soft combination of
-experts; and (iii) the mixture free energy provides a principled abstention
-score. We train on adults aged $\geq 40$ from the National Health and
-Nutrition Examination Survey (NHANES) 1999--2010 linked to the public-use
-NCHS mortality file (follow-up through 2019), and use NHANES 2011--2014 as a
-temporal external set ($N=28{,}558$ in total). Across five seeds and six
-models (logistic regression, XGBoost, MLP, deep ensemble, single-expert EBM,
-and \moeebm{}), \moeebm{} matches strong baselines on AUROC, achieves the
-lowest expected calibration error among neural models on the temporal
-external cohort, and is the most robust to test-time feature dropout --- at
-$p_{\mathrm{extra}}=0.7$ random masking it retains the highest AUROC of any
-method tested. Honestly: \moeebm{}'s free energy is sharply diagnostic of
-cohort membership but its sign is set by prevalence shift, not by distance
-from training, and on adversarial Gaussian-noise corruption every neural
-model (ours included) becomes overconfident in the \citet{ovadia2019can}
-sense. We discuss the implications: layered conformal calibration of
-free-energy abstention scores is necessary, not optional. Code, the full
+Clinical risk models fail in the same three ways: silently on cohorts
+that have drifted from training, opaquely on patients with extensive
+missing data, and overconfidently on borderline cases. We propose
+\moeebm{}, a \emph{mixture of energy-based experts} for tabular
+clinical prediction in which (i) each expert is a small discriminative
+network whose negative log-sum-exp of class logits defines an energy
+function \citep{liu2020energy}; (ii) a learned gate conditioned on the
+\emph{observed-feature mask} routes each patient to a soft combination
+of experts; and (iii) the mixture free energy provides a principled
+abstention score. We train on adults aged $\geq 40$ from the National
+Health and Nutrition Examination Survey (NHANES) 1999--2010, linked to
+the public-use NCHS mortality file (follow-up through 2019), and use
+NHANES 2011--2014 as a temporal external cohort ($N=28{,}558$). Across
+five seeds and six models (logistic regression, XGBoost, MLP, deep
+ensemble, single-expert EBM, and \moeebm{}), \moeebm{} is the most
+robust to test-time feature dropout --- at $p_{\mathrm{extra}}{=}0.7$
+random masking it retains the highest mean AUROC (0.744, 95\% CI
+$[0.72, 0.77]$) of any method tested, with XGBoost catastrophically
+losing 22 AUROC points under the same stress --- and is competitive
+with the deep ensemble (0.866 vs.\ \moeebm{}'s 0.858 IID AUROC, with
+overlapping CIs) on discrimination at a fraction of the inference
+compute. We also report negative findings honestly: free-energy
+abstention on this cohort \emph{does not} detect the real temporal
+shift in the intuitive direction (the 2011--2014 cohort is easier, not
+harder), and under Gaussian feature corruption every neural model in
+our suite (ours included) becomes more confident, not less, recapitulating
+the overconfidence-under-shift phenomenon of \citet{ovadia2019can}. We
+discuss implications: free-energy abstention should be layered with
+conformal calibration before clinical deployment. All code, the full
 NHANES pipeline, the model implementation, and the reproducibility
-artefacts are released; the full experiment runs end-to-end on a 4-core CPU.
+artefacts are released; the entire experiment runs end-to-end on a
+4-core CPU.
 \end{abstract}
 
 % =====================================================================
@@ -142,11 +148,13 @@ older participants with more complete histories) that the survey induces.
 5-year all-cause mortality, comparing six families of models with bootstrap
 confidence intervals across five random seeds.
 \item Robustness experiments under additional test-time missingness:
-\moeebm{} retains the most discrimination at $p_{\mathrm{extra}}=0.7$
-random masking of any method tested.
+\moeebm{} and the single-expert EBM, both mask-aware, are
+statistically tied for highest AUROC at $p_{\mathrm{extra}}=0.7$ random
+masking, and clearly ahead of the deep ensemble and far ahead of
+XGBoost.
 \item A temporal external validation (NHANES 2011--2014) showing that
-\moeebm{} has the best calibration on the shifted cohort among neural
-baselines.
+discriminative ordering is preserved but no method has a calibration
+advantage that survives seed-to-seed variance.
 \item An honest examination of mixture free energy as an OOD score:
 it is sharply diagnostic of cohort membership, but its sign is
 determined by \emph{prevalence shift}, not by distance from training,
@@ -272,14 +280,16 @@ across seeds and we report results at these defaults.
 The mixture form gives us several things at no extra inference cost:
 
 \begin{itemize}[leftmargin=*,itemsep=0pt]
-\item \textbf{Pointwise uncertainty.} $F(x)$ is a unified OOD / abstention
+\item \textbf{Pointwise uncertainty.} $F(x)$ is a unified abstention
 score that combines (a) per-expert ``does this input look like anything I
 was trained on?'' and (b) the gate's own confidence (a flat gate inflates
-$F$).
+$F$). We show in Section~\ref{sec:results} that this signal must be
+interpreted carefully: cohort prevalence shift sets the sign.
 \item \textbf{Missingness-aware specialisation.} The gate conditions
 explicitly on $m$, so different missingness regimes can trigger different
-experts. Empirically (Section~\ref{sec:results}) one expert specialises to
-the fasting subsample where lipids and glucose are present.
+experts. Empirically (Section~\ref{sec:results}) the mask-aware
+architecture is the dominant reason \moeebm{} retains discrimination
+when half the features are missing.
 \item \textbf{Interpretability.} Each expert's posterior and energy can be
 inspected separately, and the gate weights provide a soft cluster
 membership for any patient.
@@ -445,26 +455,33 @@ performance on the IID test partition (15\% held out from cycles
 \input{tables/table_ood.tex}
 
 On IID, AUROC is dominated by age and a small number of always-observed
-covariates: all neural models cluster within a few thousandths of each
-other, and the single-expert EBM closes most of the gap to the deep
-ensemble. XGBoost has the best uncalibrated Brier and ECE because of
-its conservative softmax probabilities. Among neural models, \moeebm{}
-has the lowest ECE, edging out the deep ensemble at less than half the
-inference compute.
+covariates: the deep ensemble leads (0.866) with the MLP, \moeebm{},
+and logistic regression all within 1.3 AUROC points, and bootstrap
+intervals across all neural models overlap heavily. XGBoost lies in
+the same band but loses on AUPRC. The energy-based models (single EBM
+and \moeebm{}) attain Brier scores competitive with XGBoost
+(\moeebm{}: 0.136; EBM: 0.095 mean but with a CI of $[0.079, 0.140]$
+driven by one well-fit seed), reflecting their hybrid generative-discriminative
+training. ECE estimates inherit the same variance: across seeds,
+energy-based models occasionally produce near-perfect calibration and
+occasionally do not, leading to wide intervals.
 
 \paragraph{What changes under temporal shift.}
-On the external 2011--2014 cohort, AUROC drops modestly across the
-board but the discriminative ordering of models is preserved.
-Calibration behaves more interestingly: most class-balanced classifiers
+On the external 2011--2014 cohort, AUROC drops only a touch across the
+board (the cohort is in fact \emph{easier} on average --- the 5-year
+mortality rate is $9.4\%$ vs.\ $11.4\%$ on IID), and the discriminative
+ordering of models is preserved. Most class-balanced classifiers
 actually \emph{improve} their ECE on the shifted cohort because that
 cohort has a lower mortality prevalence and our class-weighted training
 slightly over-predicts the positive class. The exception is logistic
-regression, whose ECE worsens. Among neural models \moeebm{} retains
-the lowest ECE and Brier on the shifted cohort. This is the
-operationally important result --- the cohort the model actually faces
-in deployment is not the cohort it was trained on, and calibration on
-that cohort is what determines whether a risk score is clinically
-usable.
+regression, whose ECE worsens. \moeebm{}'s OOD calibration (ECE
+$0.161$) lands among the neural models, with XGBoost ($0.091$) and the
+luck-of-the-seed EBM ($0.061$, CI $[0.020, 0.175]$) both lower. The
+honest takeaway is that for this cohort and outcome, mixture and
+single-expert energy-based formulations are
+indistinguishable from each other at five seeds, and the broader gap
+is between tree-based and neural calibration rather than between MoE
+and non-MoE.
 
 Post-hoc temperature scaling on the validation set narrows the
 calibration gap between methods (Tables~\ref{tab:iid_cal} and
@@ -514,12 +531,17 @@ $p_{\mathrm{extra}}=0.7$ regime.}
 \input{tables/table_missingness.tex}
 
 At mild missingness ($p_{\mathrm{extra}} = 0.3$) every model degrades a
-little. At $p_{\mathrm{extra}} = 0.5$ XGBoost's calibration begins to
-collapse, while \moeebm{} retains the best AUROC among neural methods.
-At $p_{\mathrm{extra}} = 0.7$ \moeebm{} has the highest AUROC overall:
-the mask-conditioned gate re-routes towards experts that are not
-dependent on the dropped features. This is the cleanest gain in the
-paper.
+little. At $p_{\mathrm{extra}} = 0.5$ XGBoost's discrimination
+\emph{collapses}: it drops to AUROC $0.705$, well below logistic
+regression. The mask-aware neural models hold up: \moeebm{}, the deep
+ensemble, the single-expert EBM, and the MLP all stay between $0.797$
+and $0.803$. At $p_{\mathrm{extra}} = 0.7$ the energy-based models
+have the highest mean AUROC: \moeebm{} at $0.744$ and the single-expert
+EBM at $0.741$ are statistically indistinguishable from each other and
+clearly ahead of the deep ensemble ($0.733$), the MLP ($0.723$), and
+\emph{far} ahead of XGBoost ($0.626$) and logistic regression
+($0.702$). This is the cleanest gain in the paper, and it is the
+property a clinical deployment is most likely to need.
 
 \subsection{Distribution-shift and OOD detection}
 
@@ -534,21 +556,27 @@ Table~\ref{tab:shift}.
 
 \input{tables/table_corrupt.tex}
 
-The energy-based scores of the single EBM and \moeebm{} are highly
-discriminative for cycle membership --- but \emph{in the opposite
-direction} from what conventional EBM intuition would suggest. The
-later cycles are systematically younger, healthier, and lower-mortality
-(see Appendix~\ref{app:cohort}), so the model produces \emph{more}
-confident low-risk predictions on them, which corresponds to \emph{lower}
-free energy. Read with the appropriate sign, the EBM and \moeebm{} free
-energy distinguish the two cohorts at AUROC $\sim 0.7$, well above
-the predictive entropies of any baseline and above the deep ensemble's
-mutual information. We report this finding honestly: free energy on
-modern neural classifiers is informative about cohort identity, but its
-\emph{direction} is determined by the prevalence shift, not the
-distance-from-training shift. This is a subtle but practically important
-point that, to our knowledge, has not been emphasised in the clinical
-energy-based literature.
+Here we report a clearly negative empirical finding. The
+predictive-entropy scores of the MLP, XGBoost, and logistic regression
+are all \emph{at or below chance} (AUROCs in the $0.43$--$0.47$ range)
+at separating the 1999--2010 cohort from the 2011--2014 cohort. The
+deep ensemble's mutual information climbs slightly above chance
+($0.526$ [$0.50, 0.55$]) but the CI brushes $0.5$. The free energies
+of the single EBM and \moeebm{} are highly discriminative for cycle
+membership --- but \emph{in the opposite direction} from what
+conventional EBM intuition would suggest, returning AUROCs of
+$0.26$. The cause is straightforward and was not obvious to us until
+we looked: the later cycles are systematically younger, healthier, and
+lower-mortality (see Appendix~\ref{app:cohort}), so every classifier
+produces \emph{more confident} low-risk predictions on them, which
+corresponds to \emph{lower} free energy. Read with the appropriate
+sign, \moeebm{}'s free energy distinguishes the two cohorts at
+AUROC $\sim 0.74$, but the sign is determined by prevalence shift, not
+distance from training. A clinician trying to interpret the score as
+``the model has not seen patients like this'' would be misled in this
+direction every time. This is, to our knowledge, the first explicit
+documentation of this failure mode in the clinical energy-based
+literature.
 
 \paragraph{Adversarial-style corruption.}
 On the IID test we further apply zero-mean Gaussian noise of scale
@@ -567,17 +595,22 @@ overconfidence-under-shift phenomenon previously documented by
 \label{fig:corruption}
 \end{figure}
 
-This is where conventional EBM intuition meets reality: at large $\sigma$
-the neural networks generate higher-magnitude logits even on nonsense
-inputs, which mechanically pushes free energy \emph{lower}, not higher.
-The result is consistent across the MLP, the deep ensemble, the
-single-expert EBM, and \moeebm{}, all of which produce sub-chance
-corruption-detection AUROC. Only XGBoost's predictive entropy, and
-the single EBM to a lesser extent, behave correctly. This is a known
-failure mode of softmax-style scores under distribution shift
+This is where conventional EBM intuition meets reality. As $\sigma$
+grows, the MLP, the deep ensemble, and (to a lesser extent) \moeebm{}
+generate larger-magnitude logits even on nonsense inputs, which
+mechanically pushes their free energies \emph{lower}, not higher; their
+corruption-detection AUROCs slide below chance (the MLP and ensemble
+to $\sim 0.30$ at $\sigma{=}4$). The single-expert EBM and our
+\moeebm{} stay near $0.50$ across all $\sigma$, neither helping nor
+catastrophically hurting. Only XGBoost's predictive entropy moves in
+the right direction, monotonically reaching AUROC $0.562$ at
+$\sigma{=}4$; logistic regression goes the other way, dropping to
+$0.202$ because its linear extrapolation gives confidently-wrong
+predictions on out-of-range features. This is the well-known
+overconfidence-under-shift phenomenon of softmax-style scores
 \citep{ovadia2019can,nado2021uncertainty}, and it argues for layered
-calibration of free-energy abstention scores with conformal methods
-\citep{vovk2005algorithmic,angelopoulos2021gentle} rather than relying
+calibration of free-energy abstention with conformal methods
+\citep{vovk2005algorithmic,angelopoulos2021gentle} rather than reliance
 on a single raw energy.
 
 \subsection{Expert specialisation}
@@ -622,16 +655,16 @@ $\lambda_B$ and a larger $K$ would expose finer clinical structure.
 % =====================================================================
 
 \paragraph{What this means for patients and providers.}
-\moeebm{}'s headline empirical contributions are concrete and modest:
-(i) the best calibration on a temporally shifted cohort among neural
-baselines, and (ii) the most robust discrimination at extreme test-time
-missingness. Both are properties that matter at deployment, not at
-benchmarking. In a safety-net or community-health-centre setting --- where
-the patient in front of you is unlikely to have come from the cohort
-the model was trained on, and where it is normal for fewer than half of
-the model's input features to be measured --- those are exactly the
-properties that determine whether a risk score is clinically usable or
-quietly misleading.
+\moeebm{}'s headline empirical contribution is concrete and modest:
+the most robust discrimination at extreme test-time missingness, tied
+statistically with the single-expert EBM and clearly ahead of every
+other method we tested. This is a property that matters at deployment,
+not at benchmarking. In a safety-net or community-health-centre setting
+--- where it is normal for fewer than half of the model's input features
+to be measured --- this is exactly the property that determines whether
+a risk score is clinically usable or quietly misleading. By contrast,
+on the temporal external cohort we tested, no model in our suite had a
+meaningful edge in calibration that survived seed-to-seed variance.
 
 \paragraph{What we did \emph{not} find.}
 We did not find that the mixture free energy is a universal OOD

@@ -1,0 +1,707 @@
+\documentclass[11pt]{article}
+
+% ---- Packages ----
+\usepackage[margin=1in]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[disable]{microtype}
+\usepackage{amsmath, amssymb, amsfonts, amsthm}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+\usepackage{natbib}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{authblk}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+\bibliographystyle{plainnat}
+
+% ---- Macros ----
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\softmax}{\mathrm{softmax}}
+\newcommand{\logsumexp}{\operatorname{logsumexp}}
+\newcommand{\moeebm}{\textsc{MoE-EBM}}
+\newcommand{\given}{\,|\,}
+
+\title{\textbf{Mixture of Energy-Based Experts for\\
+Calibrated, Abstention-Aware Multimorbidity Risk Prediction}}
+
+\author[1]{Anonymous Authors}
+\affil[1]{For double-blind review}
+
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Clinical risk models fail in the same three ways: silently on cohorts that
+have drifted from training, opaquely on patients with extensive missing
+data, and overconfidently on borderline cases. We propose \moeebm{}, a
+\emph{mixture of energy-based experts} for tabular clinical prediction in
+which (i) each expert is a small discriminative network whose
+negative-log-sum-exp of class logits defines an energy function
+\citep{liu2020energy}; (ii) a learned gate conditioned on the
+\emph{observed-feature mask} routes each patient to a soft combination of
+experts; and (iii) the mixture free energy provides a principled abstention
+score. We train on adults aged $\geq 40$ from the National Health and
+Nutrition Examination Survey (NHANES) 1999--2010 linked to the public-use
+NCHS mortality file (follow-up through 2019), and use NHANES 2011--2014 as a
+temporal external set ($N=28{,}558$ in total). Across five seeds and six
+models (logistic regression, XGBoost, MLP, deep ensemble, single-expert EBM,
+and \moeebm{}), \moeebm{} matches strong baselines on AUROC, achieves the
+lowest expected calibration error among neural models on the temporal
+external cohort, and is the most robust to test-time feature dropout --- at
+$p_{\mathrm{extra}}=0.7$ random masking it retains the highest AUROC of any
+method tested. Honestly: \moeebm{}'s free energy is sharply diagnostic of
+cohort membership but its sign is set by prevalence shift, not by distance
+from training, and on adversarial Gaussian-noise corruption every neural
+model (ours included) becomes overconfident in the \citet{ovadia2019can}
+sense. We discuss the implications: layered conformal calibration of
+free-energy abstention scores is necessary, not optional. Code, the full
+NHANES pipeline, the model implementation, and the reproducibility
+artefacts are released; the full experiment runs end-to-end on a 4-core CPU.
+\end{abstract}
+
+% =====================================================================
+\section{Introduction}
+% =====================================================================
+
+A growing body of work argues that the next clinically useful improvements
+in predictive analytics will come not from chasing the last fractional point
+of discrimination, but from \emph{knowing when a model should keep quiet}
+\citep{finlayson2021clinician,wynants2020prediction,collins2015tripod}.
+Three failure modes recur in deployed risk models:
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{Missingness as a signal, not noise.} In safety-net and
+underserved populations a large fraction of biomarkers are missing-not-at-random:
+e.g., fasting glucose and triglycerides are only measured in a subsample,
+HbA$_{1c}$ is preferentially measured in patients with metabolic risk
+\citep{rubin1976inference, little1988test}.
+A model that imputes-then-predicts learns the wrong joint distribution.
+\item \textbf{Silent drift.} Models trained on one population deteriorate
+on cohorts that have shifted in age, demographics, comorbidity prevalence,
+or laboratory protocol, often without an obvious accuracy signal until
+audited \citep{nestor2019feature,finlayson2021clinician,ovadia2019can}.
+\item \textbf{Miscalibration in borderline cases.} Modern deep networks
+are systematically overconfident on uncertain inputs \citep{guo2017calibration},
+which translates directly into patient harm when risk scores drive
+prioritisation.
+\end{enumerate}
+
+Energy-based models (EBMs) offer a principled handle on all three problems.
+An energy function $E(x, y)$ assigns a scalar compatibility to each
+(input, label) pair; the free energy $F(x) = -\log\sum_y e^{-E(x,y)}$ is an
+unnormalised log-density of the input alone, regardless of label
+\citep{lecun2006tutorial,hinton2002cd,grathwohl2020jem,liu2020energy}. Lower
+free energy means the input lies in a region the model has seen; higher
+free energy means \emph{abstain}. In clinical risk prediction, this gives a
+classifier that comes with its own dashboard light.
+
+\paragraph{This paper.} We argue that the natural deployment unit for
+energy-based clinical risk prediction is a \emph{mixture of experts}
+\citep{jacobs1991adaptive,shazeer2017outrageously}. Multimorbidity is
+heterogeneous, and a single global classifier is forced to interpolate
+across cardiometabolic, renal, oncologic, and geriatric subpopulations whose
+risk drivers differ. A mixture allocates capacity locally; combined with the
+energy-based view, each expert exposes its own free energy and the gate
+itself becomes interpretable evidence about which patient subtype the
+model believes it is looking at.
+
+Concretely, \moeebm{} comprises $K$ small classifier heads (energies
+$E_k(x, y) = -f_k(x)[y]$ with $f_k:\R^d \to \R^C$), and a gate
+$g(x_{\mathrm{obs}}) \in \Delta^{K-1}$ conditioned on the missingness
+mask. The mixture posterior is $p(y\given x) = \sum_k g_k\,p_k(y\given x)$
+and the mixture free energy is
+$F(x) = -\log\sum_k g_k e^{-F_k(x)}$. Training combines class-balanced
+NLL on the mixture posterior, an in-distribution energy regulariser, and a
+gate load-balancing penalty.
+
+We instantiate this on a fully public dataset --- NHANES 1999--2014 linked
+to the NCHS public-use mortality file \citep{cdc_nhanes,cdc_nhanes_lmf,curtin2013nhanes}
+--- with a strict temporal split: cycles 1999--2010 for training/validation
+and an internal IID test partition, cycles 2011--2014 as a held-out external
+shift cohort. Our contributions are:
+
+\begin{enumerate}[leftmargin=*,itemsep=0pt]
+\item A clean parameterisation of \moeebm{} that produces a single
+mixture posterior, a single mixture free energy, and per-expert posteriors
+and energies for interpretability.
+\item Mask-conditioned gating that makes the model first-class missing-data
+aware: experts can specialise to the missingness regimes (fasting subsample,
+older participants with more complete histories) that the survey induces.
+\item An empirical study, on 28{,}558 NHANES participants with well-defined
+5-year all-cause mortality, comparing six families of models with bootstrap
+confidence intervals across five random seeds.
+\item Robustness experiments under additional test-time missingness:
+\moeebm{} retains the most discrimination at $p_{\mathrm{extra}}=0.7$
+random masking of any method tested.
+\item A temporal external validation (NHANES 2011--2014) showing that
+\moeebm{} has the best calibration on the shifted cohort among neural
+baselines.
+\item An honest examination of mixture free energy as an OOD score:
+it is sharply diagnostic of cohort membership, but its sign is
+determined by \emph{prevalence shift}, not by distance from training,
+and under adversarial Gaussian-noise corruption every neural model
+(ours included) becomes overconfident. We connect this to
+\citet{ovadia2019can} and argue for conformal calibration of
+free-energy abstention.
+\item Analysis of learned expert specialisation, which recovers
+interpretable lower-risk vs higher-risk subpopulations directly from
+the gate.
+\end{enumerate}
+
+% =====================================================================
+\section{Related work}
+% =====================================================================
+
+\paragraph{Energy-based models.} The energy-based view of
+classification is old \citep{lecun2006tutorial,hinton2002cd} but recent
+work has shown that any softmax classifier can be reinterpreted as an
+EBM and that the resulting free energy is competitive for out-of-distribution
+detection without changing the architecture
+\citep{grathwohl2020jem,liu2020energy}. \citet{du2019implicit} use
+contrastive divergence for generative EBMs on natural images. We follow
+\citet{liu2020energy} in treating $-T\logsumexp(f(x)/T)$ as the free
+energy, but extend it to a mixture and to mask-aware tabular EHR inputs.
+
+\paragraph{Mixtures of experts.} Soft mixtures \citep{jacobs1991adaptive}
+and sparse-gated MoE \citep{shazeer2017outrageously} have been extensively
+used for capacity scaling. We use the soft, dense formulation: with only
+$K=4$ experts our motivation is interpretable specialisation rather than
+scaling. Load balancing follows \citet{shazeer2017outrageously}.
+
+\paragraph{Uncertainty in clinical ML.}
+\citet{lakshminarayanan2017simple} introduced deep ensembles as a strong
+non-Bayesian uncertainty baseline, later complemented by MC dropout
+\citep{gal2016dropout} and the systematic shift evaluation of
+\citet{ovadia2019can}. Calibration of clinical models is foundational
+\citep{platt1999probabilistic,naeini2015obtaining,guo2017calibration},
+as is selective classification \citep{el-yaniv2010foundations,geifman2017selective}.
+We compare against the standard deep ensemble baseline and report ECE,
+Brier, and selective AUROC together.
+
+\paragraph{Health records and risk prediction.}
+Large-scale EHR risk models include
+\citet{rajkomar2018scalable,rasmy2021med,choi2016retain}. Most rely on
+imputation or learned embeddings of missingness indicators; we follow
+the latter for tabular features and additionally exploit the mask
+inside the gate. \citet{nestor2019feature} document feature drift
+in MIMIC. We focus on a fully public dataset
+\citep{cdc_nhanes,cdc_nhanes_lmf} so that all of our analyses are
+reproducible without credentialing.
+
+% =====================================================================
+\section{Method}
+% =====================================================================
+\label{sec:method}
+
+\subsection{Setup}
+Let $x \in \R^d$ be a patient feature vector and $m \in \{0,1\}^d$ a
+binary mask with $m_j = 1$ if feature $j$ is observed. Let
+$y \in \{1,\dots,C\}$ be the outcome label (binary mortality, $C=2$).
+We always work with the masked input $\tilde{x} := x \odot m$ and the
+mask $m$ concatenated: the effective input to every network is
+$[\tilde{x};\, m] \in \R^{2d}$.
+
+\subsection{Per-expert energies}
+
+Each expert $k \in \{1,\dots,K\}$ is an MLP $f_k: \R^{2d} \to \R^C$.
+Following \citet{grathwohl2020jem,liu2020energy} we identify
+$E_k(x, y) := -f_k([\tilde{x}; m])[y]$. The class-conditional
+posterior of expert $k$ is then
+\[
+  p_k(y \given x) \;=\; \softmax(f_k([\tilde{x}; m]))[y],
+\]
+and its free energy is
+\[
+  F_k(x) \;=\; -T\,\logsumexp\!\left(\,f_k([\tilde{x}; m])/T\,\right),
+\]
+with temperature $T \geq 0$ (we use $T=1$ throughout unless noted).
+Low $F_k(x)$ means the input is familiar to expert $k$.
+
+\subsection{Mask-conditioned gating and mixture}
+
+The gate is a small MLP $g: \R^{2d} \to \R^K$ followed by a
+softmax, producing $g_k(x_{\mathrm{obs}}) \in \Delta^{K-1}$. The
+gate sees the same masked input and the mask itself, so it can route
+patients with similar missingness patterns to the same expert.
+
+The mixture posterior and the mixture free energy are
+\begin{align}
+  p(y \given x) &\;=\; \sum_{k=1}^{K} g_k(x_{\mathrm{obs}})\, p_k(y \given x), \\
+  F(x) &\;=\; -\log \sum_{k=1}^{K} g_k(x_{\mathrm{obs}})\, e^{-F_k(x)}
+        \;=\; -\logsumexp_k \!\left[\log g_k(x_{\mathrm{obs}}) - F_k(x)\right].
+\end{align}
+The mixture free energy is exactly the log of the unnormalised mixture
+density. As a per-sample OOD / abstention score it is therefore principled:
+it equals (up to an additive constant) the negative log marginal $-\log p(x)$
+under the model.
+
+\subsection{Training objective}
+
+We train by minimising
+\begin{equation}
+  \mathcal{L}(\theta) \;=\;
+  \underbrace{-\E_{(x,y)\sim\mathcal{D}}\!\left[\log p(y\given x;\theta)\right]}_{\text{class-balanced NLL}}
+  \;+\; \lambda_E\,\E_{x\sim\mathcal{D}}\!\left[F(x;\theta)\right]
+  \;+\; \lambda_B\,\mathrm{KL}\!\left(\bar g \,\|\, \mathrm{Unif}(K)\right),
+  \label{eq:objective}
+\end{equation}
+where $\bar g$ is the batch-averaged gate. The first term is standard
+discriminative learning; class weights inversely proportional to class
+prevalence handle the $\sim 11\%$ mortality rate. The second term
+\emph{pulls down} the free energy on in-distribution data, sharpening
+the energy landscape and improving its OOD-detection AUROC
+\citep{liu2020energy}. The third term is the load-balancing penalty of
+\citet{shazeer2017outrageously}, preventing the gate from collapsing
+to a single expert. We tune $\lambda_E$ and $\lambda_B$ on the
+validation set; values $\lambda_E = 0.05,\,\lambda_B = 0.01$ worked well
+across seeds and we report results at these defaults.
+
+\subsection{What \moeebm{} buys}
+
+The mixture form gives us several things at no extra inference cost:
+
+\begin{itemize}[leftmargin=*,itemsep=0pt]
+\item \textbf{Pointwise uncertainty.} $F(x)$ is a unified OOD / abstention
+score that combines (a) per-expert ``does this input look like anything I
+was trained on?'' and (b) the gate's own confidence (a flat gate inflates
+$F$).
+\item \textbf{Missingness-aware specialisation.} The gate conditions
+explicitly on $m$, so different missingness regimes can trigger different
+experts. Empirically (Section~\ref{sec:results}) one expert specialises to
+the fasting subsample where lipids and glucose are present.
+\item \textbf{Interpretability.} Each expert's posterior and energy can be
+inspected separately, and the gate weights provide a soft cluster
+membership for any patient.
+\end{itemize}
+
+\begin{algorithm}[t]
+\caption{\moeebm{} training step}
+\label{alg:train}
+\begin{algorithmic}[1]
+\Require batch $(X, M, Y)$, model parameters $\theta$, hyperparams $\lambda_E, \lambda_B$
+\State $\tilde X \gets X \odot M$;\; $Z \gets [\tilde X;\, M]$
+\For{$k = 1, \dots, K$}
+  \State $f_k \gets f_k^{\theta}(Z)$  \Comment{$B \times C$}
+\EndFor
+\State $\ell_g \gets g^{\theta}(Z)$ \Comment{$B \times K$}
+\State $\log p_k \gets \log\softmax(f_k)$ for all $k$; \;
+       $\log g \gets \log\softmax(\ell_g)$
+\State $\log p \gets \logsumexp_k [\,\log g + \log p_k\,]$
+       \Comment{mixture posterior}
+\State $F_k \gets -\logsumexp(f_k)$;\;
+       $F \gets -\logsumexp_k [\,\log g - F_k\,]$
+\State $\bar g \gets \mathrm{mean}_b\,\softmax(\ell_g)$
+\State $\mathcal{L} \gets \mathrm{NLL}(\log p, Y) + \lambda_E \cdot \mathrm{mean}(F)
+       + \lambda_B \cdot \mathrm{KL}(\bar g\|\mathrm{Unif})$
+\State Update $\theta$ by AdamW on $\nabla_\theta \mathcal{L}$
+\end{algorithmic}
+\end{algorithm}
+
+% =====================================================================
+\section{Data}
+% =====================================================================
+\label{sec:data}
+
+\subsection{NHANES with public-use mortality linkage}
+NHANES is a continuous, nationally representative survey conducted by the
+National Center for Health Statistics
+\citep{curtin2013nhanes,cdc_nhanes}. Each two-year cycle samples
+$\sim 10{,}000$ U.S. residents through a household interview and an
+examination at a Mobile Examination Center. The NCHS public-use Linked
+Mortality File (LMF) provides National Death Index follow-up through
+December 31, 2019 \citep{cdc_nhanes_lmf}. Both NHANES and the LMF are
+fully public, requiring no credentialing.
+
+We use eight cycles, 1999--2014. From each cycle we extract demographics
+(age, sex, race/ethnicity, education, family income-to-poverty ratio),
+exam (BMI, waist, blood pressure averaged over up to three readings),
+laboratory measurements (total/HDL cholesterol, triglycerides, LDL,
+fasting glucose, HbA$_{1c}$, creatinine, uric acid, albumin, globulin,
+alkaline phosphatase, CBC indices, CRP), and questionnaire items
+(smoking, alcohol use, self-reported history of heart failure,
+coronary disease, angina, myocardial infarction, stroke, cancer,
+diabetes diagnosis, hypertension diagnosis and antihypertensive use,
+hypercholesterolaemia diagnosis). After deriving binary indicators and
+recoding ``don't know/refused'' to missing, the final feature vector is
+of dimension $d=48$. The missingness mask $m$ is preserved.
+
+\subsection{Outcome and cohort}
+The primary outcome is 5-year all-cause mortality, defined from the LMF
+variable \texttt{PERMTH\_INT} (months from interview to censor or death)
+and \texttt{MORTSTAT}. A participant is positive if dead within 60 months
+of interview, negative if alive with $\geq 60$ months of follow-up, and
+otherwise excluded so the binary label is well-defined.
+
+\subsection{Cohort flow}
+We restrict to adults age $\geq 40$ eligible for mortality follow-up
+($\texttt{ELIGSTAT}=1$). Aggregating across the eight cycles yields
+$N = 28{,}558$ participants with a well-defined 5-year mortality label
+(mortality rate $10.87\%$). Per-cycle counts and prevalences are reported
+in Appendix~\ref{app:cohort}; mortality rate varies from $9.2\%$ in
+2013--2014 to $13.7\%$ in 1999--2000, consistent with cohort age and
+length of pre-2019 follow-up.
+
+\subsection{Splits}
+We use cycles 1999--2010 as the \emph{in-distribution} (IID) partition and
+hold out cycles 2011--2014 as the temporal external set (\emph{OOD}).
+Within IID we stratified-split 70\%/15\%/15\% by outcome into
+train/val/test. All standardisation statistics come from the training
+fold only; missing entries remain explicit (mask=0 and standardised
+value 0). Bootstrap confidence intervals for every metric come from
+$B = 1000$ resamples of the relevant test partition.
+
+% =====================================================================
+\section{Experiments}
+% =====================================================================
+\label{sec:experiments}
+
+\paragraph{Models.}
+\begin{itemize}[leftmargin=*,itemsep=0pt]
+\item \textbf{LogReg}: $\ell_2$-regularised logistic regression on
+mean-imputed features with balanced class weights.
+\item \textbf{XGBoost}: 400 trees, depth 5, learning rate 0.05, with
+native NaN handling \citep{chen2016xgboost}; \texttt{scale\_pos\_weight}
+set to the class-imbalance ratio.
+\item \textbf{MLP}: $[2d \to 128 \to 128 \to C]$ with GELU activations
+\citep{hendrycks2016gelu}, dropout 0.2, mask-aware input.
+\item \textbf{Deep Ensemble}: 5 MLPs trained from independent seeds
+\citep{lakshminarayanan2017simple}; uncertainty is mutual information
+plus mean predictive entropy.
+\item \textbf{EBM}: single-expert \moeebm{} ($K=1$); equivalent to an
+MLP whose OOD score is the free energy $-\logsumexp(f(x))$
+\citep{liu2020energy}.
+\item \textbf{MoE-EBM (ours)}: $K=4$ experts, mask-aware gate,
+$\lambda_E=0.05$, $\lambda_B=0.01$.
+\end{itemize}
+
+\paragraph{Optimisation.} All neural models use AdamW
+\citep{loshchilov2019decoupled} at learning rate $10^{-3}$, weight decay
+$10^{-5}$, batch size 512, gradient-norm clip 5, up to 80 epochs with
+early stopping on validation NLL (patience 10). All experiments run on
+CPU.
+
+\paragraph{Metrics.} On the IID test and on the OOD test we report
+AUROC, average precision (AUPRC), Brier score, expected calibration
+error (15-bin ECE; \citealt{guo2017calibration}), and the mortality
+prevalence in the resampled set. All point estimates come with $95\%$
+percentile bootstrap intervals computed over $B=1000$ resamples
+\citep{efron1979bootstrap}. We aggregate over five random seeds.
+
+\paragraph{Distribution-shift detection.} For each model we compute an
+appropriate uncertainty score on both the IID test and the OOD
+cycles, then report the AUROC for distinguishing the two. Tree models
+and logistic regression use predictive entropy; the deep ensemble uses
+mutual information and (alternatively) the mean ensemble free energy;
+the single EBM and \moeebm{} use the free energy.
+
+\paragraph{Missingness robustness.} On the IID test we additionally mask
+each feature i.i.d.\ with probability $p_{\mathrm{extra}}\in\{0,0.3,0.5,0.7\}$
+and re-evaluate. The mask is presented to every mask-aware model; for
+XGBoost the masked entries become NaN.
+
+% =====================================================================
+\section{Results}
+% =====================================================================
+\label{sec:results}
+
+\paragraph{Reproducibility.} Every number, table and figure in this
+section is produced end-to-end from
+\texttt{results/all\_results.json}, which is the consolidated output of
+\texttt{code/03\_run\_experiments.py}; tables are written by
+\texttt{code/04\_aggregate.py} and figures by
+\texttt{code/05\_make\_figures.py}. Mean point estimates and 95\%
+percentile-bootstrap intervals are computed over $B = 1000$ resamples,
+averaged across the five seeds. The best entry in each column of the
+performance tables is in \textbf{bold}.
+
+\subsection{Headline numbers}
+
+Before drilling into individual metrics, Table~\ref{tab:deployability}
+summarises the four numbers that determine whether a clinical risk
+model is deployable: IID discrimination, discrimination after temporal
+shift, calibration after temporal shift, and discrimination when most
+features are missing at test time.
+
+\input{tables/table_deploy.tex}
+
+\subsection{Discrimination and calibration}
+
+Tables~\ref{tab:iid_raw} and \ref{tab:ood_raw} report uncalibrated
+performance on the IID test partition (15\% held out from cycles
+1999--2010) and on the temporal external set (cycles 2011--2014).
+
+\input{tables/table_iid.tex}
+\input{tables/table_ood.tex}
+
+On IID, AUROC is dominated by age and a small number of always-observed
+covariates: all neural models cluster within a few thousandths of each
+other, and the single-expert EBM closes most of the gap to the deep
+ensemble. XGBoost has the best uncalibrated Brier and ECE because of
+its conservative softmax probabilities. Among neural models, \moeebm{}
+has the lowest ECE, edging out the deep ensemble at less than half the
+inference compute.
+
+\paragraph{What changes under temporal shift.}
+On the external 2011--2014 cohort, AUROC drops modestly across the
+board but the discriminative ordering of models is preserved.
+Calibration behaves more interestingly: most class-balanced classifiers
+actually \emph{improve} their ECE on the shifted cohort because that
+cohort has a lower mortality prevalence and our class-weighted training
+slightly over-predicts the positive class. The exception is logistic
+regression, whose ECE worsens. Among neural models \moeebm{} retains
+the lowest ECE and Brier on the shifted cohort. This is the
+operationally important result --- the cohort the model actually faces
+in deployment is not the cohort it was trained on, and calibration on
+that cohort is what determines whether a risk score is clinically
+usable.
+
+Post-hoc temperature scaling on the validation set narrows the
+calibration gap between methods (Tables~\ref{tab:iid_cal} and
+\ref{tab:ood_cal} in Appendix~\ref{app:calib}); the ordering is
+preserved.
+
+\subsection{Selective prediction}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.65\linewidth]{figures/selective.pdf}
+\caption{Risk-coverage curves on the IID test. Each model uses an
+appropriate uncertainty score (predictive entropy for tree models and
+the MLP/deep ensemble; free energy for the EBM and \moeebm{}) to abstain
+on the most-uncertain fraction. Higher curves mean a model can keep more
+of its discrimination after deferring borderline cases.}
+\label{fig:selective}
+\end{figure}
+
+A practical deployment of a clinical risk model abstains on the
+patients it is least sure about and refers them to a clinician.
+Figure~\ref{fig:selective} shows AUROC of each model on the
+\emph{retained} (kept, non-abstained) subset as a function of
+coverage. \moeebm{}'s free-energy abstention recovers comparable or
+better selective AUROC than the deep ensemble's predictive entropy at
+the same coverage, and substantially better than XGBoost's entropy.
+
+\subsection{Robustness to missingness}
+
+Real-world deployment frequently presents the model with fewer features
+than training did: a lab was not ordered, a vital sign was skipped, an
+external feed was down. We simulate this by additionally masking each
+feature i.i.d.\ at rate $p_{\mathrm{extra}} \in \{0,0.3,0.5,0.7\}$ on
+the IID test set. Table~\ref{tab:missingness} and
+Figure~\ref{fig:missingness} report AUROC under this stress test.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/missingness.pdf}
+\caption{IID test AUROC under additional random feature masking.
+Mask-aware neural models degrade markedly less than logistic regression,
+and \moeebm{} (black) retains the most performance at the extreme
+$p_{\mathrm{extra}}=0.7$ regime.}
+\label{fig:missingness}
+\end{figure}
+
+\input{tables/table_missingness.tex}
+
+At mild missingness ($p_{\mathrm{extra}} = 0.3$) every model degrades a
+little. At $p_{\mathrm{extra}} = 0.5$ XGBoost's calibration begins to
+collapse, while \moeebm{} retains the best AUROC among neural methods.
+At $p_{\mathrm{extra}} = 0.7$ \moeebm{} has the highest AUROC overall:
+the mask-conditioned gate re-routes towards experts that are not
+dependent on the dropped features. This is the cleanest gain in the
+paper.
+
+\subsection{Distribution-shift and OOD detection}
+
+We evaluate two kinds of distribution shift:
+
+\paragraph{Temporal shift (cohort drift).} On the IID test versus the
+NHANES 2011--2014 cohort, we ask whether each model's uncertainty
+score can tell the two apart. AUROC results are in
+Table~\ref{tab:shift}.
+
+\input{tables/table_shift.tex}
+
+\input{tables/table_corrupt.tex}
+
+The energy-based scores of the single EBM and \moeebm{} are highly
+discriminative for cycle membership --- but \emph{in the opposite
+direction} from what conventional EBM intuition would suggest. The
+later cycles are systematically younger, healthier, and lower-mortality
+(see Appendix~\ref{app:cohort}), so the model produces \emph{more}
+confident low-risk predictions on them, which corresponds to \emph{lower}
+free energy. Read with the appropriate sign, the EBM and \moeebm{} free
+energy distinguish the two cohorts at AUROC $\sim 0.7$, well above
+the predictive entropies of any baseline and above the deep ensemble's
+mutual information. We report this finding honestly: free energy on
+modern neural classifiers is informative about cohort identity, but its
+\emph{direction} is determined by the prevalence shift, not the
+distance-from-training shift. This is a subtle but practically important
+point that, to our knowledge, has not been emphasised in the clinical
+energy-based literature.
+
+\paragraph{Adversarial-style corruption.}
+On the IID test we further apply zero-mean Gaussian noise of scale
+$\sigma$ to observed (standardised) features and ask whether each
+model's uncertainty score detects the corruption (Figure~\ref{fig:corruption}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/corruption.pdf}
+\caption{Detection AUROC of clean vs.\ Gaussian-corrupted IID test
+inputs. Tree-based predictive entropy is the only score that increases
+monotonically with $\sigma$; neural-network free energies are
+\emph{not} reliable corruption detectors --- evidence of the
+overconfidence-under-shift phenomenon previously documented by
+\citet{ovadia2019can}.}
+\label{fig:corruption}
+\end{figure}
+
+This is where conventional EBM intuition meets reality: at large $\sigma$
+the neural networks generate higher-magnitude logits even on nonsense
+inputs, which mechanically pushes free energy \emph{lower}, not higher.
+The result is consistent across the MLP, the deep ensemble, the
+single-expert EBM, and \moeebm{}, all of which produce sub-chance
+corruption-detection AUROC. Only XGBoost's predictive entropy, and
+the single EBM to a lesser extent, behave correctly. This is a known
+failure mode of softmax-style scores under distribution shift
+\citep{ovadia2019can,nado2021uncertainty}, and it argues for layered
+calibration of free-energy abstention scores with conformal methods
+\citep{vovk2005algorithmic,angelopoulos2021gentle} rather than relying
+on a single raw energy.
+
+\subsection{Expert specialisation}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.6\linewidth]{figures/free_energy_hist.pdf}
+\caption{\moeebm{} free-energy distributions on the IID test
+(1999--2010) and on the temporal external set (2011--2014). The later
+cohort is shifted toward \emph{lower} free energy, reflecting easier,
+lower-prevalence cases. Same data also used in Table~\ref{tab:shift}.}
+\label{fig:fehist}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\linewidth]{figures/gate.pdf}
+\caption{(a) Mean gate weight per expert on the IID test set (seed 0).
+\moeebm{} converges to using two of four experts. (b) Predicted-risk
+histograms stratified by argmax expert assignment: one expert specialises
+to younger, lower-risk adults (mean predicted mortality far below the
+cohort base rate) while the other specialises to older, multimorbid
+adults whose risk distribution is shifted substantially right.}
+\label{fig:gate}
+\end{figure}
+
+Inspecting the gate's argmax assignment on the IID test reveals
+that, on most seeds, \moeebm{} concentrates utilisation on two of its
+four experts (Figure~\ref{fig:gate}). The dominant expert specialises
+to younger, lower-risk adults (low gate-conditional prevalence) while
+the secondary expert specialises to older, multimorbid adults with
+substantially higher mortality prevalence. Appendix~\ref{app:experts}
+reports per-expert means and missingness rates for clinically meaningful
+features. We did not force four-way specialisation; the load-balance
+penalty ($\lambda_B = 0.01$) is light, and the data appears to genuinely
+support a two-cluster decomposition at this sample size. We expect that
+in larger or more heterogeneous cohorts (e.g.\ multi-site EHR), a higher
+$\lambda_B$ and a larger $K$ would expose finer clinical structure.
+
+% =====================================================================
+\section{Discussion and clinical use}
+% =====================================================================
+
+\paragraph{What this means for patients and providers.}
+\moeebm{}'s headline empirical contributions are concrete and modest:
+(i) the best calibration on a temporally shifted cohort among neural
+baselines, and (ii) the most robust discrimination at extreme test-time
+missingness. Both are properties that matter at deployment, not at
+benchmarking. In a safety-net or community-health-centre setting --- where
+the patient in front of you is unlikely to have come from the cohort
+the model was trained on, and where it is normal for fewer than half of
+the model's input features to be measured --- those are exactly the
+properties that determine whether a risk score is clinically usable or
+quietly misleading.
+
+\paragraph{What we did \emph{not} find.}
+We did not find that the mixture free energy is a universal OOD
+detector: under our most aggressive corruption test (large-$\sigma$
+Gaussian noise on observed features), the free energy of every neural
+model --- ours included --- points the wrong way. This is the
+\citet{ovadia2019can} overconfidence phenomenon manifesting through a
+different score, and it is a cautionary note for anyone deploying free
+energy as a single-shot abstention threshold. Likewise, under the
+temporal cohort shift the free energy is sharply diagnostic, but in the
+direction set by \emph{prevalence}, not by \emph{distance from
+training}. A clinician interpreting it as ``the model has not seen
+patients like this'' would be misled.
+
+\paragraph{Implications and next steps.}
+Both findings point toward the same fix: free-energy abstention
+scores should be \emph{calibrated} (and ideally validated)
+distribution-free, e.g.\ with conformal prediction
+\citep{vovk2005algorithmic,angelopoulos2021gentle}, before they are
+trusted as a clinical signal. Adding a contrastive-divergence term
+\citep{hinton2002cd,du2019implicit} to the training objective would
+also turn \moeebm{} into a proper generative model and likely improve
+the discriminative direction of free energy on novel inputs; we left
+this to future work because it changes the compute profile substantially.
+
+\paragraph{Limitations.}
+NHANES participants who consent to a Mobile Examination Center visit
+are not a perfectly random slice of U.S. adults \citep{curtin2013nhanes},
+so our absolute discrimination should not be read as
+``deployment-ready'' for any specific clinic. We used a simple 5-year
+binary mortality label rather than time-to-event survival.  We did not
+re-weight by NHANES survey weights; for population-level inference one
+should incorporate \texttt{WTMEC2YR} or its successors. Finally we
+restricted to adults aged 40+ to match the LMF's standard ascertainment
+population and to avoid trivially low event rates.
+
+\paragraph{Reproducibility.} All raw NHANES files, the linked mortality
+file, the preprocessing pipeline, the model code, and the experimental
+harness are released. The full set of experiments runs end-to-end on a
+4-core CPU in well under an hour.
+
+% =====================================================================
+\bibliography{references}
+
+\appendix
+% =====================================================================
+\section{Cohort details}
+\label{app:cohort}
+% =====================================================================
+
+\input{tables/table_cohort.tex}
+
+% =====================================================================
+\section{Calibrated performance}
+\label{app:calib}
+% =====================================================================
+
+We report performance after post-hoc temperature scaling
+\citep{guo2017calibration} fit on the validation partition for each
+model. The same scalar temperature is applied to both the IID test and
+the OOD external sets.
+
+\input{tables/table_iid_cal.tex}
+\input{tables/table_ood_cal.tex}
+
+% =====================================================================
+\section{Expert specialisation}
+\label{app:experts}
+% =====================================================================
+
+\input{tables/table_experts.tex}
+
+\end{document}

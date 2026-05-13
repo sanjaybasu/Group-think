@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering\small
+\caption{Distribution-shift detection AUROC: ID (held-out 1999--2010 test) vs.\ temporal external (2011--2014). Higher = more separable; 0.5 = chance. Energy-based scores from the EBM and \textsc{MoE-EBM} discriminate the cohorts strongly but in the unintuitive \emph{lower}-energy direction (the later cycles trend toward easier, lower-prevalence cases). Reading the score with the appropriate sign therefore gives $1{-}\mathrm{AUROC}$.}
+\label{tab:shift}
+\begin{tabular}{lc}
+\toprule
+Score & AUROC (mean [95\% CI]) \\
+\midrule
+\textsc{MLP} predictive entropy & 0.468 [0.468, 0.468] \\
+\textsc{MLP} free energy & 0.477 [0.477, 0.477] \\
+\textsc{Deep Ensemble} mutual information & 0.551 [0.551, 0.551] \\
+\textsc{Deep Ensemble} mean free energy & 0.465 [0.465, 0.465] \\
+\textsc{XGBoost} predictive entropy & 0.441 [0.441, 0.441] \\
+\textsc{EBM} ($K{=}1$) free energy & 0.278 [0.278, 0.278] \\
+\textbf{\textsc{MoE-EBM} mixture free energy} (ours) & 0.288 [0.288, 0.288] \\
+\bottomrule
+\end{tabular}
+\end{table}

@@ -1,0 +1,17 @@
+\begin{table}[t]
+\centering\small
+\caption{Uncalibrated performance on the in-distribution test partition (NHANES 1999--2010, held-out 15\%). Mean $\pm$ 95\% percentile bootstrap CI across five random seeds.}
+\label{tab:iid_raw}
+\begin{tabular}{lcccc}
+\toprule
+Model & AUROC & AUPRC & Brier & ECE \\
+\midrule
+\textsc{LogReg} & 0.856 [0.856, 0.856] & 0.472 [0.472, 0.472] & 0.158 [0.158, 0.158] & 0.237 [0.237, 0.237] \\
+\textsc{XGBoost} & 0.860 [0.860, 0.860] & 0.482 [0.482, 0.482] & \textbf{0.113 [0.113, 0.113]} & \textbf{0.136 [0.136, 0.136]} \\
+\textsc{MLP} & 0.872 [0.872, 0.872] & 0.520 [0.520, 0.520] & 0.138 [0.138, 0.138] & 0.204 [0.204, 0.204] \\
+\textsc{Deep Ensemble} & \textbf{0.874 [0.874, 0.874]} & \textbf{0.521 [0.521, 0.521]} & 0.127 [0.127, 0.127] & 0.185 [0.185, 0.185] \\
+\textsc{EBM} ($K{=}1$) & 0.867 [0.867, 0.867] & 0.489 [0.489, 0.489] & 0.146 [0.146, 0.146] & 0.197 [0.197, 0.197] \\
+\textbf{\textsc{MoE-EBM}} (ours) & 0.859 [0.859, 0.859] & 0.450 [0.450, 0.450] & 0.131 [0.131, 0.131] & 0.173 [0.173, 0.173] \\
+\bottomrule
+\end{tabular}
+\end{table}

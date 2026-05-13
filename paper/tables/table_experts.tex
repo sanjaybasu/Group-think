@@ -1,0 +1,13 @@
+\begin{table}[t]
+\centering\small
+\caption{Expert specialisation on the IID test set (seed 0). Each row is one of the $K{=}4$ experts; ``share'' is the fraction of test patients for which this expert had the largest gate weight, ``prev'' is the 5-year mortality prevalence in that subgroup. Feature values are means among those for whom the feature is observed; missingness rate is in parentheses.}
+\label{tab:experts}
+\begin{tabular}{lrrrrrrrrrrrrr}
+\toprule
+Expert & share & 5y prev & age & bmi & SBP & glucose & hba1c & creatinine & chol\_hdl & hist\_chd & hist\_stroke & dm\_dx & hist\_cancer \\
+\midrule
+1 & 0.62 & 0.026 & 54.65 & 29.63 & 126.13 & 111.75 (71\%) & 5.82 (42\%) & 0.89 (62\%) & 54.25 (42\%) & 0.01 & 0.01 & 0.10 & 0.06 \\
+3 & 0.38 & 0.256 & 70.88 & 27.34 & 137.49 & 121.74 (85\%) & 6.16 (67\%) & 1.32 (80\%) & 50.32 (68\%) & 0.15 & 0.13 & 0.24 & 0.24 \\
+\bottomrule
+\end{tabular}
+\end{table}

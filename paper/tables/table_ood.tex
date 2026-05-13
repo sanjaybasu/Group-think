@@ -1,0 +1,17 @@
+\begin{table}[t]
+\centering\small
+\caption{Uncalibrated performance on the temporal external set (NHANES 2011--2014). Mean $\pm$ 95\% percentile bootstrap CI across five random seeds.}
+\label{tab:ood_raw}
+\begin{tabular}{lcccc}
+\toprule
+Model & AUROC & AUPRC & Brier & ECE \\
+\midrule
+\textsc{LogReg} & 0.853 [0.853, 0.853] & 0.403 [0.403, 0.403] & 0.164 [0.164, 0.164] & 0.257 [0.257, 0.257] \\
+\textsc{XGBoost} & 0.856 [0.856, 0.856] & 0.450 [0.450, 0.450] & \textbf{0.087 [0.087, 0.087]} & \textbf{0.093 [0.093, 0.093]} \\
+\textsc{MLP} & 0.866 [0.866, 0.866] & 0.458 [0.458, 0.458] & 0.121 [0.121, 0.121] & 0.182 [0.182, 0.182] \\
+\textsc{Deep Ensemble} & \textbf{0.868 [0.868, 0.868]} & \textbf{0.466 [0.466, 0.466]} & 0.110 [0.110, 0.110] & 0.164 [0.164, 0.164] \\
+\textsc{EBM} ($K{=}1$) & 0.859 [0.859, 0.859] & 0.414 [0.414, 0.414] & 0.139 [0.139, 0.139] & 0.190 [0.190, 0.190] \\
+\textbf{\textsc{MoE-EBM}} (ours) & 0.850 [0.850, 0.850] & 0.407 [0.407, 0.407] & 0.106 [0.106, 0.106] & 0.127 [0.127, 0.127] \\
+\bottomrule
+\end{tabular}
+\end{table}

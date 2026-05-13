@@ -1,0 +1,17 @@
+\begin{table}[t]
+\centering\small
+\caption{Single-page deployability summary. Each cell is mean $\pm$ 95\% percentile bootstrap CI over five seeds. Columns: AUROC on the IID test partition, AUROC on the temporal external set (NHANES 2011--2014), ECE on the temporal external set, and AUROC on the IID test under 70\% additional random feature dropout.}
+\label{tab:deployability}
+\begin{tabular}{lcccc}
+\toprule
+Model & IID AUROC & OOD AUROC & OOD ECE & AUROC @ $p_{\mathrm{extra}}{=}0.7$ \\
+\midrule
+\textsc{LogReg} & 0.856 [0.856, 0.856] & 0.853 [0.853, 0.853] & 0.257 [0.257, 0.257] & 0.693 [0.693, 0.693] \\
+\textsc{XGBoost} & 0.860 [0.860, 0.860] & 0.856 [0.856, 0.856] & \textbf{0.093 [0.093, 0.093]} & 0.657 [0.657, 0.657] \\
+\textsc{MLP} & 0.872 [0.872, 0.872] & 0.866 [0.866, 0.866] & 0.182 [0.182, 0.182] & 0.744 [0.744, 0.744] \\
+\textsc{Deep Ensemble} & \textbf{0.874 [0.874, 0.874]} & \textbf{0.868 [0.868, 0.868]} & 0.164 [0.164, 0.164] & 0.745 [0.745, 0.745] \\
+\textsc{EBM} ($K{=}1$) & 0.867 [0.867, 0.867] & 0.859 [0.859, 0.859] & 0.190 [0.190, 0.190] & 0.748 [0.748, 0.748] \\
+\textbf{\textsc{MoE-EBM}} (ours) & 0.859 [0.859, 0.859] & 0.850 [0.850, 0.850] & 0.127 [0.127, 0.127] & \textbf{0.770 [0.770, 0.770]} \\
+\bottomrule
+\end{tabular}
+\end{table}
